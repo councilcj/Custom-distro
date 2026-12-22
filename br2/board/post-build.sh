@@ -14,6 +14,7 @@ if grep -q " /data " /proc/mounts; then
   export EMU_ROMS=/data/roms
   mount --bind /data/roms /roms
 fi
+amixer -q sset Master 80% unmute 2>/dev/null
 (while true; do SDL_VIDEODRIVER=kmsdrm /usr/bin/emufront >/var/log/emufront.log 2>&1; sleep 3; done) &
 S
 chmod +x "$T/etc/init.d/S99emufront"

@@ -9,6 +9,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "libretro.h"
@@ -201,6 +203,149 @@ static SDL_Rect slot(int tab, int i, int sel) {
 }
 static int visible(SDL_Rect r) { return r.y >= 96 && r.y + r.h <= 690; }
 
+
+/* ---- setup, file browser, media ---- */
+static struct sys shown[NSYS]; static int nshown;
+static const char *hosts[] = {"retrobox", "arcade", "living-room"};
+static const char *feats[] = {"Files", "Videos", "Music", "Photos"};
+static const char *exts[] = {"", "|mp4|mkv|avi|webm|mov|mpg|m4v|", "|mp3|flac|ogg|opus|wav|m4a|aac|", "|jpg|jpeg|png|bmp|gif|webp|"};
+static char host[32] = "retrobox"; static unsigned long long coremask = ~0ULL; static int featmask = 15;
+static void apply_setup(void) {
+    nshown = 0;
+    for (int i = 0; i < NSYS; i++) if (coremask >> i & 1) shown[nshown++] = systems[i];
+    if (!nshown) shown[nshown++] = systems[0];
+    if (sethostname(host, strlen(host))) {}
+}
+static int setup_io(int save) {
+    char p[512]; snprintf(p, sizeof p, "%s/../emusetup.cfg", romdir);
+    FILE *f = fopen(p, save ? "w" : "r"); if (!f) return 0;
+    if (save) fprintf(f, "%s\n%llu\n%d\n", host, coremask, featmask);
+    else if (fscanf(f, "%31s %llu %d", host, &coremask, &featmask) != 3) { fclose(f); return 0; }
+    fclose(f); if (save) sync(); return 1;
+}
+static void frame_list(const char *title, const char *hint, int n, int cur, const char *(*item)(int)) {
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
+    SDL_Color g = col(accents[cfg[ACC]]), w = col(0xe8ecf1);
+    SDL_Rect b = {162, 60, 700, 650}; SDL_SetRenderDrawColor(ren, g.r, g.g, g.b, 255); SDL_RenderDrawRect(ren, &b);
+    text(title, 190, 80, g);
+    int top = cur > 16 ? cur - 16 : 0;
+    for (int i = top; i < n && i < top + 17; i++) {
+        int y = 130 + (i - top) * 31;
+        if (i == cur) box(180, y, 664, 30, 0, g);
+        text(item(i), 190, y + 2, i == cur ? col(0) : w);
+    }
+    text(hint, 190, 672, col(0x808896)); SDL_RenderPresent(ren);
+}
+static int wait_key(void) {
+    SDL_Event e;
+    while (SDL_WaitEvent(&e)) {
+        if (e.type == SDL_QUIT) { running = 0; return SDLK_ESCAPE; }
+        if (e.type == SDL_KEYDOWN) return e.key.keysym.sym;
+        if (e.type == SDL_WINDOWEVENT) return 0;
+    }
+    return SDLK_ESCAPE;
+}
+static int step_no;
+static char line[320];
+static const char *setup_item(int i) {
+    static const char *th[] = {"Dark", "AMOLED", "Light"}, *ly[] = {"List with panel", "Flipped", "Grid"};
+    static const char *ac[] = {"Green","Blue","Red","Purple","Orange","Pink","Cyan","Yellow"};
+    static const char *inst[] = {"Stay on this drive"};
+    switch (step_no) {
+    case 0: return hosts[i];
+    case 1: snprintf(line, sizeof line, "[%c] %s  (%s)", coremask >> i & 1 ? 'x' : ' ', systems[i].name, systems[i].core); return line;
+    case 2: snprintf(line, sizeof line, "[%c] %s", featmask >> i & 1 ? 'x' : ' ', feats[i]); return line;
+    case 3: return ac[i];
+    case 4: return th[i];
+    case 5: return ly[i];
+    }
+    return inst[i];
+}
+static void wizard(void) {
+    static const char *title[] = {"1/7 Hostname", "2/7 Systems to show", "3/7 Features", "4/7 UI accent color", "5/7 Theme", "6/7 Layout", "7/7 Install location"};
+    const int count[] = {3, NSYS, 4, 8, 3, 3, 1};
+    for (step_no = 0; step_no < 7 && running;) {
+        int multi = step_no == 1 || step_no == 2;
+        int *val = step_no == 3 ? &cfg[ACC] : step_no == 4 ? &cfg[THEME] : step_no == 5 ? &cfg[LAYOUT] : NULL;
+        int cur = val ? *val : 0, k = 0;
+        while (running) {
+            char t[96]; snprintf(t, sizeof t, "%s%s%s", title[step_no], step_no ? "" : ": ", step_no ? "" : host);
+            frame_list(t, step_no == 0 ? "Type a name, or pick with arrows. Enter next, Esc back" : multi ? "Space toggle, Enter next, Esc back" : "Arrows pick, Enter next, Esc back", count[step_no], cur, setup_item);
+            k = wait_key();
+            if (k == SDLK_RETURN || k == SDLK_ESCAPE) break;
+            if ((k == SDLK_UP && cur > 0) || (k == SDLK_DOWN && cur < count[step_no] - 1)) {
+                cur += k == SDLK_UP ? -1 : 1;
+                if (step_no == 0) strcpy(host, hosts[cur]);
+                if (val) *val = cur;
+            }
+            if (k == SDLK_SPACE && step_no == 1) coremask ^= 1ULL << cur;
+            if (k == SDLK_SPACE && step_no == 2) featmask ^= 1 << cur;
+            if (step_no == 0) {
+                size_t n = strlen(host);
+                if (k == SDLK_BACKSPACE && n) host[n - 1] = 0;
+                if (((k >= 'a' && k <= 'z') || (k >= '0' && k <= '9') || k == '-') && n < 30) { host[n] = k; host[n + 1] = 0; }
+            }
+        }
+        if (k == SDLK_ESCAPE) { if (step_no) step_no--; } else step_no++;
+    }
+    if (!host[0]) strcpy(host, "retrobox");
+    setup_io(1); config(1); apply_setup();
+}
+static int open_window(void) {
+    win = SDL_CreateWindow("frontend", 0, 0, 1024, 768, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL; if (!ren) return 0;
+    SDL_RenderSetLogicalSize(ren, 1024, 768); SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); return 1;
+}
+/* mpv needs the display, so give it up while it runs */
+static void play(const char *path) {
+    SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    pid_t pid = fork();
+    if (!pid) {
+        int t = open("/dev/tty1", O_RDWR); if (t >= 0) { dup2(t, 0); dup2(t, 1); }
+        execlp("mpv", "mpv", "--vo=drm", "--hwdec=no", "--profile=sw-fast", "--image-display-duration=inf", "--force-window=yes", "--osd-level=1", "--input-terminal=yes", "--", path, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    SDL_InitSubSystem(SDL_INIT_VIDEO); if (!open_window()) running = 0;
+}
+static char ents[512][256]; static int nents;
+static const char *ent_item(int i) { return ents[i]; }
+static void browse(int kind) {
+    char dir[1024]; const char *start = getenv("EMU_FILES"); struct stat st;
+    snprintf(dir, sizeof dir, "%s", start ? start : stat("/data", &st) ? "/" : "/data");
+    int cur = 0, reload = 1;
+    while (running) {
+        if (reload) {
+            DIR *d = opendir(dir); struct dirent *e; nents = 0; strcpy(ents[nents++], "../");
+            while (d && (e = readdir(d)) && nents < 512) {
+                if (e->d_name[0] == '.') continue;
+                char p[1300]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+                if (stat(p, &st)) continue;
+                if (S_ISDIR(st.st_mode)) { snprintf(ents[nents++], 256, "%.254s/", e->d_name); continue; }
+                if (kind) { const char *x = strrchr(e->d_name, '.'); char m[16] = "";
+                    if (x) snprintf(m, sizeof m, "|%s|", x + 1);
+                    for (char *c = m; *c; c++) *c = SDL_tolower(*c);
+                    if (!x || !strstr(exts[kind], m)) continue; }
+                snprintf(ents[nents++], 256, "%s", e->d_name);
+            }
+            if (d) closedir(d);
+            qsort(ents + 1, nents - 1, 256, cmp); reload = 0; cur = 0;
+        }
+        frame_list(dir, "Enter open, Backspace up, Esc close", nents, cur, ent_item);
+        int k = wait_key();
+        if (k == SDLK_ESCAPE) return;
+        if (k == SDLK_UP && cur > 0) cur--;
+        if (k == SDLK_DOWN && cur < nents - 1) cur++;
+        if (k == SDLK_BACKSPACE || (k == SDLK_RETURN && cur == 0)) {
+            char *x = strrchr(dir, '/'); if (x) *(x == dir ? x + 1 : x) = 0; reload = 1;
+        } else if (k == SDLK_RETURN) {
+            char p[1300]; snprintf(p, sizeof p, "%s/%s", strcmp(dir, "/") ? dir : "", ents[cur]);
+            size_t n = strlen(p);
+            if (p[n - 1] == '/') { p[n - 1] = 0; snprintf(dir, sizeof dir, "%.1023s", p); reload = 1; }
+            else play(p);
+        }
+    }
+}
 int main(void) {
     if (getenv("EMU_CORES")) coredir = getenv("EMU_CORES");
     if (getenv("EMU_ROMS")) romdir = getenv("EMU_ROMS");
@@ -209,6 +354,7 @@ int main(void) {
     ren = SDL_CreateRenderer(win, -1, 0); if (!ren) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
     SDL_RenderSetLogicalSize(ren, 1024, 768); SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     config(0);
+    int first = !setup_io(0); apply_setup();
     TTF_Font *fonts[3]; static const int sizes[] = {17, 20, 24};
     for (int i = 0; i < 3; i++) {
         fonts[i] = TTF_OpenFont("/usr/share/fonts/dejavu/DejaVuSans.ttf", sizes[i]);
@@ -216,7 +362,8 @@ int main(void) {
         if (!fonts[i]) return 1;
     }
     static const char *tabs[] = {"EMUS", "APPS", "Settings"};
-    int tab = 0, sel = 0, opt = 0, open = -1, nfiles = 0, fsel = 0; running = 1;
+    int app = 0, tab = 0, sel = 0, opt = 0, open = -1, nfiles = 0, fsel = 0; running = 1;
+    if (first && !getenv("EMU_SHOT")) wizard();
     while (running) {
         SDL_Event e; font = fonts[cfg[SIZE]];
         while (SDL_PollEvent(&e)) {
@@ -234,7 +381,8 @@ int main(void) {
                 SDL_Point m = {e.button.x, e.button.y};
                 if (m.y < 70) { for (int i = 0; i < 3; i++) if (m.x >= 590 + i * 130 && m.x < 720 + i * 130) { tab = i; open = -1; } }
                 else if (open >= 0) { int i = (fsel > 20 ? fsel - 20 : 0) + (m.y - 130) / 27; if (m.y >= 130 && i < nfiles) { fsel = i; k = SDLK_RETURN; } }
-                else { int n = tab == 0 ? NSYS : tab == 2 ? NOPT : 0, cur = tab ? opt : sel;
+                else if (tab == 1) { int i = (m.y - 96) / 52; if (m.x < 432 && m.y >= 96 && i < 5) { app = i; k = SDLK_RETURN; } }
+                else { int n = tab == 0 ? nshown : tab == 2 ? NOPT : 0, cur = tab ? opt : sel;
                     for (int i = 0; i < n; i++) { SDL_Rect r = slot(tab, i, cur);
                         if (visible(r) && SDL_PointInRect(&m, &r)) { if (tab) opt = i; else sel = i; k = SDLK_RETURN; break; } } }
             }
@@ -246,24 +394,31 @@ int main(void) {
                 if (opt < REBOOT && (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_RETURN)) {
                     cfg[opt] = (cfg[opt] + (k == SDLK_LEFT ? nvals(opt) - 1 : 1)) % nvals(opt); config(1);
                 } else if (k == SDLK_RETURN) { sync(); if (system(opt == REBOOT ? "reboot" : "poweroff")) fputs("power failed\n", stderr); }
-            } else if (tab == 1) continue;
+            } else if (tab == 1) {
+                if (k == SDLK_UP && app > 0) app--;
+                if (k == SDLK_DOWN && app < 4) app++;
+                if (k == SDLK_RETURN) {
+                    if (app == 4) { wizard(); sel = 0; open = -1; }
+                    else if (featmask >> app & 1) browse(app);
+                }
+            }
             else if (open < 0) {
                 int step = cfg[LAYOUT] == 2 ? 4 : 1;
                 if (k == SDLK_UP && sel >= step) sel -= step;
-                if (k == SDLK_DOWN && sel + step < NSYS) sel += step;
+                if (k == SDLK_DOWN && sel + step < nshown) sel += step;
                 if (k == SDLK_LEFT && step == 4 && sel > 0) sel--;
-                if (k == SDLK_RIGHT && step == 4 && sel < NSYS - 1) sel++;
+                if (k == SDLK_RIGHT && step == 4 && sel < nshown - 1) sel++;
                 if (k == SDLK_RETURN) {
-                    if (!systems[sel].ext[0]) run_game(systems[sel].core, NULL);
-                    else { open = sel; fsel = 0; nfiles = scan(&systems[open]); }
+                    if (!shown[sel].ext[0]) run_game(shown[sel].core, NULL);
+                    else { open = sel; fsel = 0; nfiles = scan(&shown[open]); }
                 }
             } else {
                 if (k == SDLK_ESCAPE) open = -1;
                 if (k == SDLK_UP && fsel > 0) fsel--;
                 if (k == SDLK_DOWN && fsel < nfiles - 1) fsel++;
                 if (k == SDLK_RETURN && nfiles && open >= 0) {
-                    char p[1024]; snprintf(p, sizeof p, "%s/%s/%s", romdir, systems[open].dir, files[fsel]);
-                    run_game(systems[open].core, p);
+                    char p[1024]; snprintf(p, sizeof p, "%s/%s/%s", romdir, shown[open].dir, files[fsel]);
+                    run_game(shown[open].core, p);
                 }
             }
         }
@@ -274,27 +429,30 @@ int main(void) {
         text(NAME, 32, 28, fg);
         for (int i = 0; i < 3; i++) { text(tabs[i], 600 + i * 130, 28, i == tab ? ac : dim); if (i == tab) box(600 + i * 130, 62, 90, 4, 0, ac); }
         if (cfg[CLOCK] == 0) { char t[8]; time_t now = time(NULL); strftime(t, sizeof t, "%H:%M", localtime(&now)); text(t, 480, 28, dim); }
-        if (tab == 1) text("File explorer and media players arrive in a later build.", 32, 110, fg);
+        if (tab == 1) for (int i = 0; i < 5; i++) {
+            if (i == app) box(32, 96 + i * 52, 400, 48, r, ac);
+            text(i == 4 ? "Run setup again" : feats[i], 46, 104 + i * 52, i == app ? ink : i < 4 && !(featmask >> i & 1) ? dim : fg);
+        }
         else if (open >= 0 && !tab) {
-            text(systems[open].name, 32, 86, ac);
+            text(shown[open].name, 32, 86, ac);
             if (!nfiles) text("No games found. Add them on your EMUDATA drive.", 32, 130, fg);
             int top = fsel > 20 ? fsel - 20 : 0;
             for (int i = top; i < nfiles && i < top + 21; i++) text(files[i], 32, 130 + (i - top) * 27, i == fsel ? ac : fg);
         } else {
-            int n = tab ? NOPT : NSYS, cur = tab ? opt : sel;
+            int n = tab ? NOPT : nshown, cur = tab ? opt : sel;
             for (int i = 0; i < n; i++) {
                 SDL_Rect q = slot(tab, i, cur); if (!visible(q)) continue;
                 if (i == cur) box(q.x, q.y, q.w, q.h - 4, r, ac);
                 else if (!tab && cfg[LAYOUT] == 2) box(q.x, q.y, q.w, q.h - 4, r, col(light ? 0xd5dbe2 : 0x1d222a));
                 SDL_Color c = i == cur ? ink : fg; int ty = q.y + q.h / 2 - 16;
-                text(tab ? label[i] : systems[i].name, q.x + 14, ty, c);
+                text(tab ? label[i] : shown[i].name, q.x + 14, ty, c);
                 if (tab) text(vals[i][cfg[i]], q.x + 640, ty, c);
             }
             if (!tab && cfg[LAYOUT] != 2) {
                 static const Uint32 hue[] = {0x8a6d1d,0x8f2430,0x4b3f8f,0x1f4f8a,0x1f6b45,0x7a2a6b,0x2b5d73,0x8a4b1d};
                 int x = cfg[LAYOUT] == 1 ? 32 : 456; SDL_Color w = col(0xffffff);
                 box(x, 96, 536, 572, r * 2, col(hue[sel % 8]));
-                text(systems[sel].name, x + 32, 590, w); text(systems[sel].core, x + 32, 624, w);
+                text(shown[sel].name, x + 32, 590, w); text(shown[sel].core, x + 32, 624, w);
             }
         }
         if (cfg[HINTS] == 0) text("Arrows/JK move   Enter select   Esc back   Tab switch", 32, 724, dim);
