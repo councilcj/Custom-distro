@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_EMUDISTRO_PATH/package/emufront/Config.in"

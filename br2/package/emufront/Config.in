@@ -1,0 +1,4 @@
+config BR2_PACKAGE_EMUFRONT
+	bool "emufront"
+	select BR2_PACKAGE_SDL2
+	select BR2_PACKAGE_SDL2_TTF

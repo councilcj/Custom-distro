@@ -1,0 +1,36 @@
+name: Build x86_64 ISO
+on: [push, workflow_dispatch]
+concurrency: { group: build, cancel-in-progress: true }
+jobs:
+  iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk and install deps
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update && sudo apt-get install -y build-essential rsync bc cpio unzip file libelf-dev
+      - name: Fetch Buildroot
+        run: git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot br
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/br-dl
+            ~/br-ccache
+          key: br-${{ github.run_id }}
+          restore-keys: br-
+      - name: Build
+        run: |
+          export BR2_DL_DIR=~/br-dl BR2_CCACHE_DIR=~/br-ccache
+          make -C br BR2_EXTERNAL=$PWD/br2 O=$PWD/out emu_x86_64_defconfig
+          timeout 340m make -C out
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/br-dl
+            ~/br-ccache
+          key: br-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with: { name: emu-x86_64-iso, path: out/images/rootfs.iso9660, if-no-files-found: error }
