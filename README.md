@@ -4,6 +4,7 @@ Build: Actions tab -> "Build x86_64 ISO" -> download the `emu-x86_64-iso` artifa
 
 Run: `qemu-system-x86_64 -enable-kvm -m 4G -cdrom rootfs.iso9660 -device virtio-vga -display gtk -device intel-hda -device hda-duplex`
 
-Controls: arrows move, Enter select, Esc back, Tab switch tabs. In game: Z/X/A/S, Enter start, Right Shift select, Q/W shoulders.
+Menu: arrows, Ctrl+P/N/B/F, HJKL or WASD move; Enter/Space select; Esc/Backspace/Q back; Tab or 1-3 switch tabs; mouse click, wheel, right-click back.
+In game: arrows, IJKL or Ctrl+P/N/B/F for the D-pad; Z/X/A/S buttons; Enter start; Right Shift select; Q/W shoulders; Esc exits.
 
 Limits: cores needing OpenGL hardware rendering or desktop X11/GL libraries do not run yet. APPS, Settings and the era setup screen are not built yet.

@@ -24,7 +24,13 @@ jobs:
         run: |
           export BR2_DL_DIR=~/br-dl BR2_CCACHE_DIR=~/br-ccache
           make -C br BR2_EXTERNAL=$PWD/br2 O=$PWD/out emu_x86_64_defconfig
-          timeout 340m make -C out
+          set -o pipefail
+          timeout 340m make -C out 2>&1 | tee build.log
+      - name: Report errors
+        if: failure()
+        run: |
+          msg=$( (grep -E '\*\*\*|[Ee]rror:|undefined reference' build.log | head -20; tail -25 build.log) | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Build log::$msg"
       - uses: actions/cache/save@v4
         if: always()
         with:

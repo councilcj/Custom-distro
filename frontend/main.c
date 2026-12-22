@@ -57,6 +57,11 @@ static const struct { unsigned id; SDL_Scancode key; SDL_GameControllerButton bt
 static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id) {
     (void)idx; if (port || dev != RETRO_DEVICE_JOYPAD) return 0;
     const Uint8 *k = SDL_GetKeyboardState(NULL);
+    int ctrl = SDL_GetModState() & KMOD_CTRL;
+    if ((id == RETRO_DEVICE_ID_JOYPAD_UP && (k[SDL_SCANCODE_I] || (ctrl && k[SDL_SCANCODE_P]))) ||
+        (id == RETRO_DEVICE_ID_JOYPAD_DOWN && (k[SDL_SCANCODE_K] || (ctrl && k[SDL_SCANCODE_N]))) ||
+        (id == RETRO_DEVICE_ID_JOYPAD_LEFT && (k[SDL_SCANCODE_J] || (ctrl && k[SDL_SCANCODE_B]))) ||
+        (id == RETRO_DEVICE_ID_JOYPAD_RIGHT && (k[SDL_SCANCODE_L] || (ctrl && k[SDL_SCANCODE_F])))) return 1;
     for (size_t i = 0; i < sizeof binds / sizeof *binds; i++)
         if (binds[i].id == id) return k[binds[i].key] || (pad && SDL_GameControllerGetButton(pad, binds[i].btn));
     return 0;
@@ -121,6 +126,20 @@ done:
     tex = NULL;
 }
 
+static int menu_key(SDL_Keysym s) {
+    int c = s.sym;
+    if (s.mod & KMOD_CTRL)
+        return c == SDLK_p ? SDLK_UP : c == SDLK_n ? SDLK_DOWN : c == SDLK_b ? SDLK_LEFT : c == SDLK_f ? SDLK_RIGHT : 0;
+    switch (c) {
+    case SDLK_k: case SDLK_w: return SDLK_UP;
+    case SDLK_j: case SDLK_s: return SDLK_DOWN;
+    case SDLK_h: case SDLK_a: return SDLK_LEFT;
+    case SDLK_l: case SDLK_d: return SDLK_RIGHT;
+    case SDLK_SPACE: case SDLK_KP_ENTER: return SDLK_RETURN;
+    case SDLK_BACKSPACE: case SDLK_q: return SDLK_ESCAPE;
+    }
+    return c;
+}
 static char files[512][256];
 static int cmp(const void *a, const void *b) { return strcasecmp(a, b); }
 static int scan(const struct sys *s) {
@@ -144,7 +163,7 @@ int main(void) {
     }
     win = SDL_CreateWindow("emufront", 0, 0, 1024, 768, SDL_WINDOW_FULLSCREEN_DESKTOP);
     ren = SDL_CreateRenderer(win, -1, 0); if (!ren) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    SDL_RenderSetLogicalSize(ren, 1024, 768); SDL_ShowCursor(0);
+    SDL_RenderSetLogicalSize(ren, 1024, 768); SDL_ShowCursor(1);
     font = TTF_OpenFont("/usr/share/fonts/dejavu/DejaVuSans.ttf", 20);
     if (!font) font = TTF_OpenFont("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 20);
     if (!font) return 1;
@@ -156,7 +175,21 @@ int main(void) {
             int k = 0;
             if (e.type == SDL_QUIT) running = 0;
             if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
-            if (e.type == SDL_KEYDOWN) k = e.key.keysym.sym;
+            if (e.type == SDL_KEYDOWN) k = menu_key(e.key.keysym);
+            if (k >= SDLK_1 && k <= SDLK_3) { tab = k - SDLK_1; open = -1; continue; }
+            if (e.type == SDL_MOUSEWHEEL && e.wheel.y) k = e.wheel.y > 0 ? SDLK_UP : SDLK_DOWN;
+            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_RIGHT) k = SDLK_ESCAPE;
+            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                int x = e.button.x, y = e.button.y; /* already in logical coordinates */
+                if (y >= 710) { for (int i = 0; i < 3; i++) if (x >= 240 + i * 220 && x < 460 + i * 220) { tab = i; open = -1; } }
+                else if (!tab && open < 0) {
+                    int top = sel / 4 > 4 ? sel / 4 - 4 : 0, col = (x - 20) / 250, row = (y - 20) / 136, i = (top + row) * 4 + col;
+                    if (x >= 20 && y >= 20 && col < 4 && row < 5 && i < NSYS) { sel = i; k = SDLK_RETURN; }
+                } else if (!tab && y >= 70) {
+                    int top = fsel > 20 ? fsel - 20 : 0, i = top + (y - 70) / 28;
+                    if (i < nfiles) { fsel = i; k = SDLK_RETURN; }
+                }
+            }
             if (e.type == SDL_CONTROLLERBUTTONDOWN) switch (e.cbutton.button) {
                 case SDL_CONTROLLER_BUTTON_DPAD_UP: k = SDLK_UP; break;
                 case SDL_CONTROLLER_BUTTON_DPAD_DOWN: k = SDLK_DOWN; break;
